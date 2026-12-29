@@ -310,12 +310,16 @@ async function loadFiles(files, replace) {
   if (replace && S.dirty && !(await askConfirm('Discard your unsaved changes and open a new file?', 'Discard'))) return;
   busy(true, 'Opening…');
   try {
-    const newPages = [];
+    const newPages = [], failed = [];
     for (const f of files) {
-      const bytes = isPdf(f) ? new Uint8Array(await f.arrayBuffer()) : await imageToPdfBytes(f);
-      const { pages } = await openPdfBytes(bytes, f.name);
-      newPages.push(...pages);
+      try {
+        const bytes = isPdf(f) ? new Uint8Array(await f.arrayBuffer()) : await imageToPdfBytes(f);
+        const { pages } = await openPdfBytes(bytes, f.name);
+        newPages.push(...pages);
+      } catch (e) { if (files.length === 1) throw e; console.error(e); failed.push(f.name); }
     }
+    if (failed.length) toast(`Could not open: ${failed.join(', ')}.${newPages.length ? ' The other files were added.' : ''}`, true, 8000);
+    if (!newPages.length) return;
     if (replace) {
       resetDoc(newPages);
       S.fileName = files.length === 1 && isPdf(files[0]) ? files[0].name : (isPdf(files[0]) ? files[0].name : 'images.pdf');

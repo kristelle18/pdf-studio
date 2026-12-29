@@ -40,7 +40,7 @@ async function cropFromDrag(p, r) {
   const before = snap();
   for (const q of res === 'all' ? S.pages : [p]) { const d = dispSize(q); const x = clamp(r.x, 0, d.w - 10), y = clamp(r.y, 0, d.h - 10); q.crop = { x, y, w: Math.min(r.w, d.w - x), h: Math.min(r.h, d.h - y) }; }
   commit(before); rebuildViewer(); setTool('select');
-  toast('Cropped. The dimmed area is removed when you save. Use All tools → Crop pages to undo or adjust.', false, 6000);
+  toast('Cropped. The dimmed area is hidden in the saved PDF, not erased — use Redact for anything private. Use All tools → Crop pages to undo or adjust.', false, 6000);
 }
 async function cropDialog() {
   const mm = 72 / 25.4; const p = S.pages[S.current]; const d = dispSize(p); const c = p.crop || { x: 0, y: 0, w: d.w, h: d.h };

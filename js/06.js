@@ -174,6 +174,28 @@ $('#ttsNext').onclick = () => { if (!tts.on) return; safe(() => speechSynthesis.
 $('#ttsRate').onchange = (e) => { tts.rate = +e.target.value; };
 
 /* ------------------------------------------------------------------ text lines (reading order) */
+// The page's text as the user now sees it: without words that are whited out or redacted, with text they added or edited.
+async function visibleItems(p) {
+  const A = annotsOf(p.id), covers = A.filter((a) => a.type === 'whiteout' || a.type === 'redact'), out = [];
+  for (const it of await textItems(p)) {
+    if (!covers.length || !covers.some((c) => overlaps(itemRect(it), c))) { out.push(it); continue; }
+    let run = null; const n = it.str.length;
+    for (let k = 0; k < n; k++) {
+      const r = itemRect(it, k, k + 1);
+      const hidden = covers.some((c) => c.type === 'redact' ? overlaps(r, c) : r.x + r.w / 2 >= c.x && r.x + r.w / 2 <= c.x + c.w && r.y + r.h / 2 >= c.y && r.y + r.h / 2 <= c.y + c.h);
+      if (hidden) { run = null; continue; }
+      const step = it.width / n;
+      if (!run) { run = { ...it, str: '', width: 0, o: [it.o[0] + it.dir[0] * step * k, it.o[1] + it.dir[1] * step * k] }; out.push(run); }
+      run.str += it.str[k]; run.width += step;
+    }
+  }
+  const cx = (visibleItems.c ||= document.createElement('canvas').getContext('2d')); const reds = covers.filter((c) => c.type === 'redact');
+  for (const a of A) if (a.type === 'text' && a.text) a.text.split('\n').forEach((ln, i) => {
+    if (!ln.trim()) return; cx.font = `${a.size}px Helvetica, Arial, sans-serif`; const w = cx.measureText(ln).width * (a.sx || 1); const y = a.y + a.size * 1.2 * i;
+    if (!reds.some((c) => overlaps({ x: a.x, y, w, h: a.size * 1.2 }, c))) out.push({ str: ln, o: [a.x, y + a.size * 0.95], dir: [1, 0], up: [0, -1], fh: a.size, width: w, eol: true });
+  });
+  return out;
+}
 async function pageLines(p) { return linesFromItems(await textItems(p)); }
 function linesFromItems(items) {
   items = items.filter((it) => it.str && it.str.trim() !== '' || it.str === ' ');
@@ -234,8 +256,9 @@ async function drawOcrLayer(pg, p, vp, getFont) {
   const f = await getFont('Helvetica'); const Hd = dispSize(vp).h;
   pg.pushOperators(L.pushGraphicsState(), L.concatTransformationMatrix(...matrixFor(vp)), L.setTextRenderingMode(L.TextRenderingMode.Invisible));
   const replaced = new Set(S.annots.filter((a) => a.ocrOf).map((a) => a.ocrOf));
+  const R = redactsOf(p);
   for (const it of ocrItems(p)) {
-    if (replaced.has(it.ocrKey)) continue;
+    if (replaced.has(it.ocrKey) || R.some((r) => overlaps(itemRect(it), r))) continue; // never write recognised words back under a redaction
     const s = sanitize(f, it.str.trim()); if (!s) continue;
     const size = Math.max(1, it.fh); const nat = f.widthOfTextAtSize(s, size); if (!nat) continue;
     const ang = Math.round(Math.atan2(-it.dir[1], it.dir[0]) * 180 / Math.PI);

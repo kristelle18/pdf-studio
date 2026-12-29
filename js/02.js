@@ -45,7 +45,7 @@ function applyForm(doc, srcId, flatten) {
     if (!(key in S.form) || S.form[key] === S.formInit[key]) continue;
     const v = S.form[key];
     try {
-      if (f instanceof L.PDFTextField) f.setText(v || undefined);
+      if (f instanceof L.PDFTextField) { const df = form.getDefaultFont(); f.setText(v ? String(v).split('\n').map((ln) => sanitize(df, ln)).join('\n') : undefined); } // an unsupported character would make the whole save fail
       else if (f instanceof L.PDFCheckBox) v ? f.check() : f.uncheck();
       else if (f instanceof L.PDFRadioGroup) { if (v) f.select(v); else f.clear(); }
       else if (f instanceof L.PDFDropdown || f instanceof L.PDFOptionList) { if (v) f.select(v); else f.clear(); }
