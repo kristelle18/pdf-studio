@@ -1,7 +1,9 @@
 async function doSave(opts = {}, name) {
+  const partial = !!opts.pageIds || !!opts.raster || !!S.docOps.sanitize; // a copy or an extract: the open document still has unsaved work
+  missingChars.clear();
   if (S.annots.some((a) => a.type === 'redact')) toast('Pages with redactions are flattened to images so hidden content is truly removed.', false, 5000);
   busy(true, 'Building PDF…');
-  try { const bytes = await buildPdf(opts); busy(false); if (await download(bytes, name || S.fileName)) { S.dirty = false; toast(`Saved ${name || S.fileName} (${fmtBytes(bytes.length)})`); } return bytes; }
+  try { const bytes = await buildPdf(opts); busy(false); if (await download(bytes, name || S.fileName)) { if (!partial) S.dirty = false; toast(`Saved ${name || S.fileName} (${fmtBytes(bytes.length)})`); if (missingChars.size) toast(`These characters can't be written with the PDF's built-in fonts and were saved as "?": ${[...missingChars].slice(0, 12).join(' ')}`, true, 9000); } return bytes; }
   catch (e) { console.error(e); toast('Could not save: ' + (e?.message || e), true, 7000); }
   finally { busy(false); }
 }

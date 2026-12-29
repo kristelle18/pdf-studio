@@ -156,11 +156,17 @@ async function rasterPage(pdf, p, dpi, quality, redacts) {
   const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', quality));
   return new Uint8Array(await blob.arrayBuffer());
 }
-async function buildPdf({ pageIds = null, flatten = false, raster = null } = {}) {
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const redactsOf = (p) => annotsOf(p.id).filter((a) => a.type === 'redact');
+// Something the user added (typed or edited text, a signature…) sits under a redaction box: it must be burned in, not left as live content.
+const coveredByRedact = (p) => { const R = redactsOf(p); return annotsOf(p.id).some((a) => a.type !== 'redact' && a.type !== 'note' && a.type !== 'field' && R.some((r) => { const b = bbox(a); return overlaps({ x: b.x - 4, y: b.y - 4, w: b.w + 8, h: b.h + 8 }, r); })); };
+// `bare` = one page with the user's marks but no redaction boxes, headers or OCR text; used as the picture that gets redacted.
+async function buildPdf({ pageIds = null, flatten = false, raster = null, bare = false } = {}) {
   finishEdit();
   const pages = pageIds ? S.pages.filter((p) => pageIds.includes(p.id)) : S.pages.slice();
   const base = S.sources.get(pages[0].srcId);
-  const redactPage = (p) => S.annots.some((a) => a.pageId === p.id && a.type === 'redact');
+  const redactPage = (p) => !bare && S.annots.some((a) => a.pageId === p.id && a.type === 'redact');
+  const burned = new Set();
   const inPlace = !raster && !base.rasterOnly && pages.length === base.numPages && pages.every((p, i) => p.srcId === base.id && p.index === i && !redactPage(p));
   const libs = new Map();
   const getLib = async (src) => {
@@ -198,7 +204,13 @@ async function buildPdf({ pageIds = null, flatten = false, raster = null } = {})
         busy(true, `Processing page ${i + 1} of ${plan.length}…`);
         const src = S.sources.get(p.srcId); const d = dispSize(p);
         const dpi = raster?.dpi || 150, q = raster?.quality || 0.85;
-        const jpg = await rasterPage(await getRenderDoc(src), p, dpi, q, S.annots.filter((a) => a.pageId === p.id && a.type === 'redact'));
+        let rdoc = await getRenderDoc(src), rp = p, tmp = null;
+        if (!bare && coveredByRedact(p)) {
+          tmp = await pdfjsLib.getDocument({ ...PDF_OPTS, data: await buildPdf({ pageIds: [p.id], flatten: true, bare: true }) }).promise;
+          rdoc = tmp; rp = { index: 0, baseRot: (await tmp.getPage(1)).rotate || 0, rot: 0 }; burned.add(p.id);
+        }
+        const jpg = await rasterPage(rdoc, rp, dpi, q, bare ? [] : redactsOf(p));
+        if (tmp) safe(() => tmp.destroy());
         const img = await out.embedJpg(jpg); const pg = out.addPage([d.w, d.h]);
         pg.drawImage(img, { x: 0, y: 0, width: d.w, height: d.h });
         outPages.push({ pg, p, vp: { x0: 0, y0: 0, w: d.w, h: d.h, baseRot: 0, rot: 0 } });
@@ -218,8 +230,10 @@ async function buildPdf({ pageIds = null, flatten = false, raster = null } = {})
   const total = pages.length; const san = S.docOps.sanitize; const pageMap = new Map();
   for (let i = 0; i < outPages.length; i++) {
     const { pg, p, vp } = outPages[i];
+    if (bare) { await drawAnnots(out, pg, vp, annotsOf(p.id).filter((a) => !['redact', 'note', 'field'].includes(a.type)), getFont, getImg); continue; }
     if (san) sanitizePage(pg, san);
-    await drawAnnots(out, pg, vp, annotsOf(p.id), getFont, getImg);
+    const R = redactsOf(p); const marks = annotsOf(p.id).filter((a) => a.type === 'note' ? !R.some((r) => overlaps({ x: a.x, y: a.y, w: 20, h: 20 }, r)) : !burned.has(p.id) || a.type === 'redact');
+    await drawAnnots(out, pg, vp, marks, getFont, getImg);
     await drawDocOps(pg, vp, i, total, getFont, p);
     await drawHeaderFooter(pg, vp, i, total, getFont, p);
     await drawOcrLayer(pg, p, vp, getFont);
@@ -227,6 +241,7 @@ async function buildPdf({ pageIds = null, flatten = false, raster = null } = {})
     const mapY = applyCropResize(out, pg, p, vp);
     pageMap.set(p.id, { pg, p, vp, mapY });
   }
+  if (bare) { for (const d of renderDocs.values()) safe(() => d.destroy()); return out.save(); }
   if (S.bookmarks.length || inPlace) writeOutline(out, pageMap);
   const meta = S.docOps.meta;
   if (meta) { if (meta.title) out.setTitle(meta.title); if (meta.author) out.setAuthor(meta.author); if (meta.subject) out.setSubject(meta.subject); if (meta.keywords) out.setKeywords(meta.keywords.split(',').map((s) => s.trim()).filter(Boolean)); }
@@ -235,13 +250,26 @@ async function buildPdf({ pageIds = null, flatten = false, raster = null } = {})
   for (const d of renderDocs.values()) safe(() => d.destroy());
   return out.save();
 }
-const sanitizeCache = new WeakMap();
+const sanitizeCache = new WeakMap(); const missingChars = new Set();
 function sanitize(font, s) {
-  s = s.replace(/ﬁ/g, 'fi').replace(/ﬂ/g, 'fl').replace(/\t/g, '    ');
+  s = s.replace(/ﬁ/g, 'fi').replace(/ﬂ/g, 'fl').replace(/\t/g, '    ').replace(/₱/g, 'P');
   let m = sanitizeCache.get(font); if (!m) sanitizeCache.set(font, (m = new Map()));
   let r = '';
-  for (const ch of s) { if (!m.has(ch)) m.set(ch, safe(() => (font.encodeText(ch), true), false)); r += m.get(ch) ? ch : '?'; }
+  for (const ch of s) { if (!m.has(ch)) m.set(ch, safe(() => (font.encodeText(ch), true), false)); if (!m.get(ch) && ch.trim()) missingChars.add(ch); r += m.get(ch) ? ch : '?'; }
   return r;
+}
+// The built-in PDF fonts have no peso sign: draw a P with two bars. Returns the width used.
+function drawStdText(pg, text, o, f) {
+  let x = o.x;
+  text.split('₱').forEach((part, i) => {
+    if (i) {
+      const w = f.widthOfTextAtSize('P', o.size); pg.drawText('P', { ...o, x, font: f });
+      for (const k of [0.6, 0.47]) pg.drawLine({ start: { x: x - o.size * 0.03, y: o.y + o.size * k }, end: { x: x + w + o.size * 0.03, y: o.y + o.size * k }, thickness: o.size * 0.055, color: o.color, opacity: o.opacity });
+      x += w;
+    }
+    const s = sanitize(f, part); if (s) { pg.drawText(s, { ...o, x, font: f }); x += f.widthOfTextAtSize(s, o.size); }
+  });
+  return x - o.x;
 }
 let getOrigFont = async () => null;
 async function drawAnnots(out, pg, vp, list, getFont, getImg) {
@@ -258,14 +286,14 @@ async function drawAnnots(out, pg, vp, list, getFont, getImg) {
         const bl = textBaseline(a);
         a.text.split('\n').forEach((ln, i) => {
           const y = Hd - (a.y + a.size * (1.2 * i + bl)); const o = { size: a.size, color: hex2rgb(a.color), opacity: op };
-          if (!of) { const s = sanitize(f, ln); if (s) pg.drawText(s, { ...o, x: a.x, y, font: f }); return; }
+          if (!of) { drawStdText(pg, ln, { ...o, x: a.x, y }, f); return; }
           // Characters the embedded (usually subset) font lacks fall back to the standard font, run by run.
           let x = a.x; const runs = [];
           for (const ch of ln) { const own = !!pf.fk?.hasGlyphForCodePoint(ch.codePointAt(0)) || (ch === ' ' && !!pf.fk?.hasGlyphForCodePoint(160)); const last = runs[runs.length - 1]; if (last && last.own === own) last.t += ch; else runs.push({ own, t: ch }); }
           for (const r of runs) {
-            const font = r.own ? of : f; const t = r.own ? r.t : sanitize(f, r.t); if (!t) continue;
-            try { pg.drawText(t, { ...o, x, y, font }); x += font.widthOfTextAtSize(t, a.size); }
-            catch { const t2 = sanitize(f, r.t); pg.drawText(t2, { ...o, x, y, font: f }); x += f.widthOfTextAtSize(t2, a.size); }
+            if (!r.own) { x += drawStdText(pg, r.t, { ...o, x, y }, f); continue; }
+            try { pg.drawText(r.t, { ...o, x, y, font: of }); x += of.widthOfTextAtSize(r.t, a.size); }
+            catch { x += drawStdText(pg, r.t, { ...o, x, y }, f); }
           }
         });
         if (sx !== 1) pg.pushOperators(L.popGraphicsState());

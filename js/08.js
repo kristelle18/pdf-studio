@@ -8,7 +8,7 @@ async function exportTextDialog(fmt = 'docx') {
   });
   if (!r) return; busy(true, 'Reading text…');
   try {
-    const pages = []; for (const i of r.idx) { busy(true, `Reading page ${i + 1}…`); pages.push(await pageLines(S.pages[i])); }
+    finishEdit(); const pages = []; for (const i of r.idx) { busy(true, `Reading page ${i + 1}…`); pages.push(linesFromItems(await visibleItems(S.pages[i]))); }
     const body = bodySize(pages.flat()); const blocks = pages.map((ls) => linesToBlocks(ls, body));
     if (!blocks.some((b) => b.length)) { busy(false); return toast('No text found. If these are scanned pages, run OCR first.', true, 6000); }
     if (r.fmt === 'txt') download(new Blob([blocks.map((bs) => bs.map((b) => b.text).join('\n\n')).join('\n\n\f\n\n')], { type: 'text/plain' }), `${baseName()}.txt`, 'text/plain');
